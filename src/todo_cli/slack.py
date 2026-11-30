@@ -529,8 +529,9 @@ def _reply_text(kind: str, path: Path, user_id: str | None) -> str:
 
 def handle_message_event(event: dict, routes: dict) -> str | None:
     """Route one message event. Returns the capture kind, or None if ignored."""
-    if hermes.is_hermes_message(event, routes):
-        return _route_to_hermes(event)
+    line = hermes.line_for(event, routes)
+    if line:
+        return _route_to_hermes(event, line)
     if not is_capture_message(event, routes):
         log(
             "slack: ignored message"
@@ -553,8 +554,8 @@ def handle_message_event(event: dict, routes: dict) -> str | None:
     return kind
 
 
-def _route_to_hermes(event: dict) -> str | None:
-    """The #hermes channel is a conversation with Hermes, never a capture."""
+def _route_to_hermes(event: dict, line: str = hermes.HERMES_ROUTE) -> str | None:
+    """The #hermes and #life channels are conversations with Hermes, never captures."""
     if not hermes.accepts(event):
         log(
             "slack: hermes channel ignored"
@@ -566,7 +567,7 @@ def _route_to_hermes(event: dict) -> str | None:
     def post(text: str, channel: str, thread_ts: str) -> None:
         send(text, channel=channel, thread_ts=thread_ts)
 
-    hermes.handle_async(event, post)
+    hermes.handle_async(event, post, line)
     return "hermes"
 
 

@@ -8,7 +8,10 @@ import time
 import pytest
 from todo_cli import hermes, slack
 
-ROUTES = {"default": "CDEFAULT", "routes": {"capture": "CCAPTURE", "hermes": "CHERMES"}}
+ROUTES = {
+    "default": "CDEFAULT",
+    "routes": {"capture": "CCAPTURE", "hermes": "CHERMES", "life": "CLIFE"},
+}
 
 
 @pytest.fixture
@@ -30,10 +33,12 @@ def line(tmp_path, monkeypatch):
     monkeypatch.setattr(slack, "file_message", lambda ev, tok: filed.append(ev) or ("note", tmp_path / "c.md"))
 
     asked: list[tuple[str, str, dict | None]] = []
+    lines: list[str] = []
 
-    def fake_ask(text, sid):
+    def fake_ask(text, sid, line=hermes.HERMES_ROUTE):
         turn = json.loads(hermes.TURN_FILE.read_text())
         asked.append((text, sid, turn))
+        lines.append(line)
         for record in stage:
             hermes.PENDING_DIR.mkdir(parents=True, exist_ok=True)
             (hermes.PENDING_DIR / f"{sid}.json").write_text(json.dumps({**record, "ts": time.time()}))
@@ -44,8 +49,15 @@ def line(tmp_path, monkeypatch):
 
     monkeypatch.setattr(hermes, "ask", fake_ask)
     # Run the worker inline so assertions see its effects.
-    monkeypatch.setattr(hermes, "handle_async", lambda ev, post: hermes.handle(ev, post))
-    return {"posts": posts, "filed": filed, "asked": asked, "stage": stage, "ran": ran}
+    monkeypatch.setattr(hermes, "handle_async", lambda ev, post, ln: hermes.handle(ev, post, ln))
+    return {
+        "posts": posts,
+        "filed": filed,
+        "asked": asked,
+        "lines": lines,
+        "stage": stage,
+        "ran": ran,
+    }
 
 
 def _msg(**kw):
@@ -98,7 +110,7 @@ def test_open_mode_forwards_nothing(line, monkeypatch):
 
 
 def test_fails_open_when_hermes_is_down(line, monkeypatch):
-    def down(text, sid):
+    def down(text, sid, line=hermes.HERMES_ROUTE):
         raise ConnectionError("refused")
 
     monkeypatch.setattr(hermes, "ask", down)
@@ -181,3 +193,23 @@ def test_unsafe_staged_actions_never_reach_nathan_or_run(line, record):
 
     assert not any("proposes" in p["text"] for p in line["posts"])
     assert all(argv[:2] != ["herd", "send"] and argv[0] != "todo" for argv in line["ran"])
+
+
+def test_life_channel_goes_to_the_life_line_without_capture(line):
+    event = _msg(channel="CLIFE", text="what's due for Enzo this week?")
+    assert slack.handle_message_event(event, ROUTES) == "hermes"
+
+    assert line["lines"] == ["life"]
+    assert line["asked"][0][1] == "slack-CLIFE-100.1"
+    assert line["filed"] == []
+    assert line["posts"][0]["channel"] == "CLIFE"
+
+
+def test_life_line_down_names_the_life_gateway(line, monkeypatch):
+    def down(text, sid, line=hermes.HERMES_ROUTE):
+        raise ConnectionError("refused")
+
+    monkeypatch.setattr(hermes, "ask", down)
+    slack.handle_message_event(_msg(channel="CLIFE", text="hi"), ROUTES)
+
+    assert "life gateway" in line["posts"][0]["text"]

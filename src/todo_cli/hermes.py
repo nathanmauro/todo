@@ -11,6 +11,9 @@ Hermes cannot write. Its desk MCP tools (cockpit agents/hermes/desk_mcp.py) only
 action and runs it itself when his next message in that thread is a bare "yes". Anything else
 cancels it. The turn file tells the MCP server which thread is in flight; calls are serialized so
 it is always the current one.
+
+The `life` route's channel (#life, 2026-11-30) is a second line to the Hermes `life` profile on
+:8643: family mail, calendar and kids notes, read-only from Slack (cockpit agents/hermes/life/).
 """
 
 from __future__ import annotations
@@ -41,6 +44,23 @@ PENDING_TTL = 10 * 60
 CONFIRM_WORDS = {"yes", "y", "yes.", "send", "send it", "do it"}
 HERMES_TIMEOUT = int(os.environ.get("TODO_HERMES_TIMEOUT", "300"))
 HERMES_ROUTE = "hermes"
+LIFE_ROUTE = "life"
+
+# Route name -> the Hermes API server that answers that channel.
+LINES = {
+    HERMES_ROUTE: {
+        "url": HERMES_URL,
+        "key": HERMES_KEY_FILE,
+        "model": "hermes-desk",
+        "down": "the desk gateway",
+    },
+    LIFE_ROUTE: {
+        "url": os.environ.get("TODO_HERMES_LIFE_URL", "http://127.0.0.1:8643"),
+        "key": Path.home() / ".config/cockpit/hermes-life.key",
+        "model": "hermes-life",
+        "down": "the life gateway",
+    },
+}
 
 TAB_ID = re.compile(r"^t[0-9a-z]{2,6}$")
 PROJECT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.-]{0,59}$")
@@ -58,9 +78,19 @@ def hermes_channel(routes: dict) -> str | None:
     return str(channel) if channel else None
 
 
+def line_for(event: dict, routes: dict) -> str | None:
+    """Which Hermes line (route name) owns this event's channel, if any."""
+    channel = event.get("channel")
+    if not channel:
+        return None
+    for route in LINES:
+        if str((routes.get("routes") or {}).get(route) or "") == channel:
+            return route
+    return None
+
+
 def is_hermes_message(event: dict, routes: dict) -> bool:
-    channel = hermes_channel(routes)
-    return bool(channel) and event.get("channel") == channel
+    return line_for(event, routes) is not None
 
 
 def accepts(event: dict) -> bool:
@@ -196,18 +226,21 @@ def execute(record: dict) -> str:
     return f"Todo added.\n```{result}```"
 
 
-def ask(text: str, sid: str) -> str:
+def ask(text: str, sid: str, line: str = HERMES_ROUTE) -> str:
     """One Hermes turn. Raises ConnectionError when the gateway is unreachable."""
+    target = LINES[line]
+    url = target["url"]
+    key_file = target["key"]
     try:
-        key = HERMES_KEY_FILE.read_text().strip()
+        key = Path(key_file).read_text().strip()
     except OSError as exc:
-        raise ConnectionError(f"no Hermes key at {HERMES_KEY_FILE}") from exc
+        raise ConnectionError(f"no Hermes key at {key_file}") from exc
 
     body = json.dumps(
-        {"model": "hermes-desk", "messages": [{"role": "user", "content": text}]}
+        {"model": target["model"], "messages": [{"role": "user", "content": text}]}
     ).encode()
     request = urllib.request.Request(
-        f"{HERMES_URL}/v1/chat/completions",
+        f"{url}/v1/chat/completions",
         data=body,
         headers={
             "Authorization": f"Bearer {key}",
@@ -226,7 +259,7 @@ def ask(text: str, sid: str) -> str:
     return str(data["choices"][0]["message"]["content"] or "").strip()
 
 
-def handle(event: dict, post) -> str:
+def handle(event: dict, post, line: str = HERMES_ROUTE) -> str:
     """Forward one accepted message and post the reply. `post(text, channel, thread_ts)`."""
     channel = event.get("channel")
     thread = event.get("thread_ts") or event.get("ts")
@@ -246,11 +279,11 @@ def handle(event: dict, post) -> str:
 
         _write_turn(sid)
         try:
-            reply = ask(text, sid)
+            reply = ask(text, sid, line=line)
             outcome = "ok"
         except ConnectionError as exc:
-            log(f"hermes: down ({exc})")
-            reply = DOWN_TEXT
+            log(f"hermes: down ({exc}) line={line}")
+            reply = _down_text(line)
             outcome = "down"
         except Exception as exc:  # noqa: BLE001 - any failure must still answer Nathan
             log(f"hermes: failed ({exc})")
@@ -264,8 +297,14 @@ def handle(event: dict, post) -> str:
         if proposal:
             post(confirm_card(proposal), channel, thread)
 
-    log(f"hermes: {outcome} session={sid}")
+    log(f"hermes: {outcome} session={sid} line={line}")
     return outcome
+
+
+def _down_text(line: str) -> str:
+    if line == HERMES_ROUTE:
+        return DOWN_TEXT
+    return f"Hermes is down. ({LINES[line]['down']} on this Mac isn't answering.)"
 
 
 def _peek_pending(sid: str) -> dict | None:
@@ -281,8 +320,10 @@ def _peek_pending(sid: str) -> dict | None:
     return record
 
 
-def handle_async(event: dict, post) -> threading.Thread:
+def handle_async(event: dict, post, line: str = HERMES_ROUTE) -> threading.Thread:
     """Hermes turns take seconds to minutes; never block the Socket Mode loop on one."""
-    worker = threading.Thread(target=handle, args=(event, post), name="hermes", daemon=True)
+    worker = threading.Thread(
+        target=handle, args=(event, post, line), name=f"hermes-{line}", daemon=True
+    )
     worker.start()
     return worker
