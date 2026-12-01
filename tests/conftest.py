@@ -42,3 +42,9 @@ def _no_parakeet(monkeypatch):
 @pytest.fixture
 def store(tmp_path):
     return tmp_path / "todos.jsonl"
+
+
+@pytest.fixture(autouse=True)
+def _no_live_oncall(monkeypatch):
+    """Never let a test read Nathan's live on-call store; notify tests opt in."""
+    monkeypatch.setenv("ONCALL_BYPASS", "1")

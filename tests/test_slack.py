@@ -457,3 +457,42 @@ def test_user_lock_reads_listener_plist(tmp_path, monkeypatch):
 
     monkeypatch.setattr(slack, "LISTENER_PLIST", tmp_path / "missing.plist")
     assert slack._user_lock_check()[1] is False
+
+
+def test_notify_is_held_while_on_a_call(monkeypatch):
+    # Nathan, 2026-12-01: nothing interrupts a video call; oncall holds the notice.
+    import argparse
+    import subprocess
+
+    from todo_cli import commands
+
+    monkeypatch.delenv("ONCALL_BYPASS")
+    calls = []
+
+    def fake_run(command, **_kwargs):
+        calls.append(command)
+        return subprocess.CompletedProcess(command, 0, stdout="held until the call ends")
+
+    monkeypatch.setattr(commands.subprocess, "run", fake_run)
+    monkeypatch.setattr(commands, "_notify", lambda *a: pytest.fail("sent during a call"))
+    args = argparse.Namespace(
+        route="career", check=False, text=["hi"], button=["Ack=ack"], thread=None
+    )
+
+    assert commands.cmd_notify(args) == 0
+    assert calls[0][1:] == ["hold-notify", "--route", "career", "--button", "Ack=ack", "hi"]
+
+
+def test_notify_sends_when_the_oncall_check_fails(monkeypatch):
+    import argparse
+
+    from todo_cli import commands
+
+    monkeypatch.delenv("ONCALL_BYPASS")
+    monkeypatch.setattr(commands, "ONCALL", commands.Path("/nonexistent/oncall"))
+    sent = []
+    monkeypatch.setattr(commands, "_notify", lambda *a: sent.append(a) or 0)
+    args = argparse.Namespace(route="alerts", check=False, text=["hi"], button=[], thread=None)
+
+    assert commands.cmd_notify(args) == 0
+    assert sent
