@@ -637,38 +637,8 @@ def cmd_notify(args: argparse.Namespace) -> int:
     text = " ".join(args.text).strip()
     if not text:
         sys.exit("empty message")
-    if _held_for_call(text, route, args):
-        return 0
     buttons = [_parse_button(spec) for spec in (getattr(args, "button", None) or [])]
     return _notify(text, route, buttons, getattr(args, "thread", None))
-
-
-ONCALL = Path.home() / ".local" / "bin" / "oncall"
-
-
-def _held_for_call(text: str, route: str, args: argparse.Namespace) -> bool:
-    """True when cockpit's oncall held this notice until Nathan's video call ends.
-
-    Nathan, 2026-12-01: nothing interrupts a video call. oncall sends one digest per route
-    after the call. Any failure sends as normal: a broken check must not drop notices.
-    """
-    if os.environ.get("ONCALL_BYPASS") == "1":
-        return False
-    command = [str(ONCALL), "hold-notify", "--route", route]
-    for spec in getattr(args, "button", None) or []:
-        command += ["--button", spec]
-    if getattr(args, "thread", None):
-        command += ["--thread", args.thread]
-    try:
-        result = subprocess.run(
-            command + [text], capture_output=True, text=True, timeout=10, check=False
-        )
-    except (OSError, subprocess.SubprocessError):
-        return False
-    if result.returncode != 0:
-        return False
-    print(result.stdout.strip() or "held until the call ends")
-    return True
 
 
 def cmd_slack_listen(args: argparse.Namespace) -> int:
